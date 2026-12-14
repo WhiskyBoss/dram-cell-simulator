@@ -1,0 +1,369 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DRAM 記憶胞 DRAM Cell Simulator</title>
+<style>
+:root{--bg:#12101e;--card:#1e1b33;--ink:#eceaf7;--mut:#a49fc4;--acc:#c4b5fd;--ok:#4ade80;--bad:#f87171;--warn:#fbbf24;--line:#342f55}
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"Noto Sans TC",sans-serif;background:var(--bg);color:var(--ink);line-height:1.55}
+header{padding:20px 16px 8px;max-width:980px;margin:auto}h1{font-size:1.5rem;margin:0 0 4px}.sub{color:var(--mut);font-size:.92rem}
+main{max-width:980px;margin:auto;padding:12px 16px 32px;display:grid;gap:14px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px}
+.card h2{font-size:1.05rem;margin:0 0 10px}
+label{display:block;font-size:.88rem;color:var(--mut);margin:10px 0 2px}
+input[type=range]{width:100%}
+button{background:#2c2760;color:var(--ink);border:1px solid var(--line);border-radius:9px;padding:9px 14px;font-size:.95rem;cursor:pointer;margin:4px 4px 4px 0}
+button.primary{background:#4c1d95;border-color:#7c3aed}button:active{transform:scale(.98)}
+.grid{display:grid;grid-template-columns:1fr;gap:14px}@media(min-width:760px){.grid{grid-template-columns:300px 1fr}}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(125px,1fr));gap:8px}
+.stat{background:#171430;border:1px solid var(--line);border-radius:10px;padding:9px}.stat b{display:block;font-size:1.1rem}.stat span{font-size:.78rem;color:var(--mut)}
+canvas{width:100%;height:auto;background:#171430;border:1px solid var(--line);border-radius:10px}
+.note{font-size:.85rem;color:var(--mut)}footer{max-width:980px;margin:auto;padding:0 16px 28px;color:var(--mut);font-size:.82rem}
+.val{color:var(--acc);font-variant-numeric:tabular-nums}.ok{color:var(--ok)}.bad{color:var(--bad)}
+</style>
+</head>
+<body>
+<header>
+<h1>💾 DRAM 記憶胞 <span style="font-size:.95rem;color:var(--mut)">DRAM Cell Simulator</span></h1>
+<p class="sub">1T1C 記憶胞的電荷分享（charge sharing）、感測放大器（sense amplifier）、漏電保持衰減（leakage / retention）與小陣列刷新排程（refresh scheduling）。教育用途的簡化模型，參數為示意值，非任何實際產品規格。</p>
+</header>
+<main>
+<div class="grid">
+<section class="card">
+<h2>記憶胞參數</h2>
+<label>儲存電容 C<sub>s</sub>：<span class="val" id="vCs"></span> fF</label>
+<input type="range" id="cs" min="5" max="60" step="1" value="25">
+<label>位元線電容 C<sub>b</sub>：<span class="val" id="vCb"></span> fF</label>
+<input type="range" id="cb" min="50" max="600" step="10" value="250">
+<label>電源電壓 V<sub>DD</sub>：<span class="val" id="vVdd"></span> V</label>
+<input type="range" id="vdd" min="0.8" max="1.8" step="0.05" value="1.2">
+<label>溫度：<span class="val" id="vTemp"></span> °C</label>
+<input type="range" id="temp" min="0" max="105" step="1" value="45">
+<label>漏電流 I<sub>leak</sub>（25°C）：<span class="val" id="vLeak"></span> fA</label>
+<input type="range" id="leak" min="1" max="200" step="1" value="20">
+<div>
+<button id="btnWrite1" class="primary">寫入 1</button>
+<button id="btnWrite0" class="primary">寫入 0</button>
+<button id="btnRead">讀取（破壞性）</button>
+<button id="btnWait">⏳ 等待 16 ms</button>
+</div>
+<p class="note">位元線預充電至 V<sub>DD</sub>/2。讀取時電荷分享只在位元線上造成小訊號 ΔV，感測放大器把它放大到電源軌，同時把記憶胞回寫（restore）——所以 DRAM 讀取是破壞性的，必須回寫。</p>
+</section>
+<section class="card">
+<h2>單胞波形</h2>
+<div class="stats">
+<div class="stat"><span>記憶胞電壓 V<sub>cell</sub></span><b id="sVcell">–</b></div>
+<div class="stat"><span>電荷分享 ΔV</span><b id="sDelta">–</b></div>
+<div class="stat"><span>感測結果</span><b id="sSense">–</b></div>
+<div class="stat"><span>保持時間 retention</span><b id="sRet">–</b></div>
+</div>
+<p class="note" id="status"></p>
+<canvas id="cv" width="720" height="320" aria-label="DRAM 波形"></canvas>
+<p class="note">波形依序：預充電 → 字元線開啟電荷分享 → 感測放大 → 回寫。ΔV = C<sub>s</sub>/(C<sub>s</sub>+C<sub>b</sub>) · (V<sub>cell</sub> − V<sub>DD</sub>/2)，C<sub>b</sub> 越大訊號越小。</p>
+</section>
+</div>
+<section class="card">
+<h2>小陣列與刷新排程（16 列 × 16 行示意）</h2>
+<label>刷新間隔（整列輪掃週期）：<span class="val" id="vRef"></span> ms</label>
+<input type="range" id="refInt" min="4" max="256" step="4" value="64">
+<div>
+<button id="btnArray" class="primary">▶ 模擬 1 秒（含刷新排程）</button>
+<button id="btnNoRef">模擬 1 秒（不刷新）</button>
+</div>
+<div class="stats" style="margin:8px 0">
+<div class="stat"><span>刷新次數（列）</span><b id="sRefCount">–</b></div>
+<div class="stat"><span>資料遺失胞數</span><b id="sLost">–</b></div>
+<div class="stat"><span>刷新佔用率（估計）</span><b id="sOverhead">–</b></div>
+</div>
+<canvas id="cvArr" width="720" height="360" aria-label="DRAM 陣列電荷圖"></canvas>
+<p class="note" id="arrStatus">每胞亮度 = 剩餘電荷比例；紅色 = 已低於感測門檻（資料遺失）。各胞漏電有隨機差異（弱胞保持時間短），排程以截止時間感知（deadline-aware latest-start EDF）逐列刷新，頻寬上限為每 slot 一列；刷新一列假設佔用 60 ns（示意值）。真實 DRAM 以 t<sub>REFI</sub>/t<sub>RFC</sub> 等時序規格排程，本頁為教學簡化。</p>
+</section>
+</main>
+<footer>免責聲明：本網站為非營利教育用途，內容為簡化的教學模型，參數皆為示意值，不得用於實際產品設計或規格判斷。</footer>
+<script>
+'use strict';
+/* ---------- RNG ---------- */
+function createRng(seed){var a=seed>>>0;return function(){a|=0;a=a+0x6D2B79F5|0;
+  var t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;
+  return((t^t>>>14)>>>0)/4294967296;};}
+
+/* ---------- 1T1C physics (educational model) ---------- */
+/* Charge sharing between cell cap Cs (fF) at Vcell and bitline Cb (fF)
+   precharged to Vpre. Returns final bitline voltage and delta. */
+function chargeShare(Cs,Cb,Vcell,Vpre){
+  var v=(Cs*Vcell+Cb*Vpre)/(Cs+Cb);
+  return {vBitline:v,delta:v-Vpre,ratio:Cs/(Cs+Cb)};
+}
+/* Cross-coupled latch sense amp: differential grows ~exp(t/tau),
+   saturating at the rails. Returns bitline voltage. */
+function senseAmp(vStart,Vpre,Vdd,tNs,tauNs){
+  tauNs=tauNs||0.6;
+  var d=(vStart-Vpre)*Math.exp(tNs/tauNs);
+  var v=Vpre+d;
+  if(v>Vdd)v=Vdd; if(v<0)v=0;
+  return v;
+}
+/* Leakage current doubles roughly every 10 C (Arrhenius rule of thumb). */
+function leakAtTemp(iLeakFa,tempC){
+  return iLeakFa*Math.pow(2,(tempC-25)/10);
+}
+/* Cell voltage after leaking for tMs. Constant-current model:
+   dV = I*t/Cs, decaying toward Vdd/2 equilibrium (clamped, no overshoot).
+   Cs in fF, I in fA, t in ms: dV[V] = I[fA]*t[ms]*1e-3 / Cs[fF] ... check:
+   Q = I*t = (I*1e-15 A)*(t*1e-3 s) = I*t*1e-18 C; dV=Q/C=(I*t*1e-18)/(Cs*1e-15)
+      = I*t/(Cs*1000). */
+function leakageDecay(V0,tMs,Cs,iLeakFa,tempC,Vdd){
+  var I=leakAtTemp(iLeakFa,tempC);
+  var dV=I*tMs/(Cs*1000);
+  var veq=Vdd/2;
+  if(V0>veq)return Math.max(veq,V0-dV);
+  return Math.min(veq,V0+dV);
+}
+/* Retention: time until |Vcell - Vdd/2| shrinks so charge-share delta
+   falls below senseMargin (V). Returns ms (Infinity if already safe forever
+   is impossible; 0 if already below margin). */
+function retentionTime(Cs,Cb,Vdd,iLeakFa,tempC,senseMargin){
+  senseMargin=senseMargin!=null?senseMargin:0.02;
+  var ratio=Cs/(Cs+Cb);
+  var needCellDev=senseMargin/ratio;      /* required |Vcell-Vdd/2| */
+  var startDev=Vdd/2;                      /* freshly written */
+  if(needCellDev>=startDev)return 0;
+  var I=leakAtTemp(iLeakFa,tempC);
+  if(I<=0)return Infinity;
+  /* dV = I*t/(Cs*1000)  =>  t = dV*Cs*1000/I */
+  return (startDev-needCellDev)*Cs*1000/I;
+}
+/* Read operation: share, sense, restore. Returns result object. */
+function readCell(cell,params){
+  var Vpre=params.Vdd/2;
+  var share=chargeShare(params.Cs,params.Cb,cell.v,Vpre);
+  var sensed=share.delta>0?1:(share.delta<0?0:-1);
+  var reliable=Math.abs(share.delta)>=(params.senseMargin!=null?params.senseMargin:0.02);
+  return {delta:share.delta,vBitline:share.vBitline,sensed:sensed,
+    reliable:reliable,restoredV:sensed===1?params.Vdd:0};
+}
+
+/* ---------- refresh scheduling simulation ---------- */
+/* rows: array of per-row retention deadlines (ms). Scheduler refreshes
+   one row every (refreshIntervalMs/rows) ms in EDF order when enabled.
+   Simulates durationMs in 0.25 ms steps. A row whose age exceeds its
+   retention loses data (counted once per loss event). */
+function simulateRefresh(rowRetentionMs,opts){
+  opts=opts||{};
+  var duration=opts.durationMs||1000, interval=opts.refreshIntervalMs||64,
+      enabled=opts.enabled!==false, rowTimeNs=opts.rowTimeNs||60;
+  var n=rowRetentionMs.length;
+  var age=new Array(n).fill(0), lost=new Array(n).fill(false);
+  var deadline=rowRetentionMs.slice(); /* absolute EDF deadlines */
+  var refreshes=0,lossEvents=0,step=0.25;
+  var slot=interval/n, nextRefresh=slot;
+  for(var t=step;t<=duration+1e-9;t+=step){
+    for(var i=0;i<n;i++){
+      age[i]+=step;
+      if(!lost[i]&&age[i]>rowRetentionMs[i]){lost[i]=true;lossEvents++;}
+    }
+    if(enabled){
+      while(nextRefresh<=t+1e-9){
+        /* Deadline-aware scheduling, bandwidth = 1 row per slot.
+           For row j, demand = number of refresh jobs (including repeats
+           of short-retention rows) due by deadline[j]; its latest feasible
+           start is deadline[j] - slot*demand. Refresh the earliest-deadline
+           row whose latest start has arrived; idle if none is due yet
+           (refreshing too early wastes bandwidth and starves clustered
+           deadlines). */
+        var best=-1,bestDl=Infinity;
+        for(var j=0;j<n;j++){
+          var demand=0;
+          for(var k=0;k<n;k++){
+            if(deadline[k]<=deadline[j]+1e-9)
+              demand+=1+Math.floor((deadline[j]-deadline[k])/rowRetentionMs[k]+1e-9);
+          }
+          var latestStart=deadline[j]-slot*demand;
+          if(latestStart<=nextRefresh+1e-9&&deadline[j]<bestDl){
+            bestDl=deadline[j];best=j;}
+        }
+        if(best>=0){age[best]=Math.max(0,t-nextRefresh);lost[best]=false;
+          deadline[best]=nextRefresh+rowRetentionMs[best];refreshes++;}
+        nextRefresh+=slot;
+      }
+    }
+  }
+  var lostRows=lost.filter(Boolean).length;
+  return {refreshes:refreshes,lossEvents:lossEvents,lostRows:lostRows,
+    ages:age.slice(),lost:lost.slice(),
+    overheadPct:refreshes*rowTimeNs/(duration*1e6)*100};
+}
+/* Build a small array: per-cell charge fraction + per-row retention
+   (weakest cell in row governs). Lognormal-ish spread via rng. */
+function buildArray(rows,cols,params,seed){
+  var rng=createRng(seed||1234);
+  var base=retentionTime(params.Cs,params.Cb,params.Vdd,params.iLeakFa,params.tempC);
+  var cells=[],rowRet=[];
+  for(var r=0;r<rows;r++){
+    var minRet=Infinity;
+    for(var c=0;c<cols;c++){
+      var spread=Math.exp((rng()+rng()+rng()-1.5)*0.4); /* ~0.55x..1.8x */
+      var ret=base*spread;
+      cells.push({row:r,col:c,bit:rng()<0.5?1:0,retentionMs:ret,charge:1});
+      if(ret<minRet)minRet=ret;
+    }
+    rowRet.push(minRet);
+  }
+  return {cells:cells,rowRetentionMs:rowRet,rows:rows,cols:cols,baseRetentionMs:base};
+}
+
+/* ---------- UI ---------- */
+var state={vCell:1.2,bit:1,lastRead:null,array:null,arrayResult:null,waitedMs:0};
+function $(id){return document.getElementById(id);}
+function params(){
+  return {Cs:+$('cs').value,Cb:+$('cb').value,Vdd:+$('vdd').value,
+    tempC:+$('temp').value,iLeakFa:+$('leak').value,senseMargin:0.02};
+}
+function fmtMs(ms){
+  if(!isFinite(ms))return '∞';
+  if(ms>=1000)return (ms/1000).toFixed(2)+' s';
+  return ms.toFixed(1)+' ms';
+}
+function refreshLabels(){
+  var p=params();
+  $('vCs').textContent=p.Cs;$('vCb').textContent=p.Cb;
+  $('vVdd').textContent=p.Vdd.toFixed(2);$('vTemp').textContent=p.tempC;
+  $('vLeak').textContent=p.iLeakFa;$('vRef').textContent=$('refInt').value;
+  $('sVcell').textContent=state.vCell.toFixed(3)+' V';
+  var ret=retentionTime(p.Cs,p.Cb,p.Vdd,p.iLeakFa,p.tempC);
+  $('sRet').textContent=fmtMs(ret);
+  if(state.lastRead){
+    $('sDelta').textContent=(state.lastRead.delta*1000).toFixed(1)+' mV';
+    var s=$('sSense');
+    s.textContent=state.lastRead.sensed<0?'無法判定':String(state.lastRead.sensed)+
+      (state.lastRead.reliable?' ✓':' ⚠ 訊號太小');
+    s.className=state.lastRead.reliable?'ok':'bad';
+  }
+}
+function drawWave(){
+  var cv=$('cv');if(!cv||!cv.getContext)return;
+  var ctx=cv.getContext('2d');if(!ctx)return;
+  var p=params(),W=cv.width,H=cv.height;
+  ctx.clearRect(0,0,W,H);
+  var padL=46,padR=14,padT=18,padB=30;
+  function X(t){return padL+(W-padL-padR)*t/10;}       /* 0..10 ns */
+  function Y(v){return padT+(H-padT-padB)*(1-v/(p.Vdd*1.08));}
+  ctx.strokeStyle='#342f55';ctx.fillStyle='#a49fc4';ctx.font='11px system-ui';
+  [0,p.Vdd/2,p.Vdd].forEach(function(v){
+    ctx.beginPath();ctx.moveTo(padL,Y(v));ctx.lineTo(W-padR,Y(v));ctx.stroke();
+    ctx.textAlign='right';ctx.fillText(v.toFixed(2)+'V',padL-5,Y(v)+4);});
+  ctx.textAlign='center';
+  [['預充電',1],['電荷分享',3.2],['感測放大',6],['回寫',8.6]].forEach(function(ph){
+    ctx.fillText(ph[0],X(ph[1]),H-10);});
+  var Vpre=p.Vdd/2;
+  var share=chargeShare(p.Cs,p.Cb,state.vCell,Vpre);
+  /* bitline waveform */
+  ctx.strokeStyle='#c4b5fd';ctx.lineWidth=2.5;ctx.beginPath();
+  var t,v;
+  for(t=0;t<=10.001;t+=0.05){
+    if(t<2)v=Vpre;
+    else if(t<4)v=Vpre+share.delta*(1-Math.exp(-(t-2)/0.35));
+    else v=senseAmp(share.vBitline,Vpre,p.Vdd,t-4,0.6);
+    if(t===0)ctx.moveTo(X(t),Y(v));else ctx.lineTo(X(t),Y(v));
+  }
+  ctx.stroke();
+  /* cell voltage */
+  ctx.strokeStyle='#fbbf24';ctx.lineWidth=2;ctx.beginPath();
+  for(t=0;t<=10.001;t+=0.05){
+    if(t<2)v=state.vCell;
+    else if(t<4)v=state.vCell+(share.vBitline-state.vCell)*(1-Math.exp(-(t-2)/0.35));
+    else v=share.vBitline+( (share.delta>=0?p.Vdd:0)-share.vBitline)*(1-Math.exp(-(t-4)/0.8));
+    if(t===0)ctx.moveTo(X(t),Y(v));else ctx.lineTo(X(t),Y(v));
+  }
+  ctx.stroke();
+  ctx.textAlign='left';ctx.fillStyle='#c4b5fd';ctx.fillText('位元線 Vbl',padL+6,padT+4);
+  ctx.fillStyle='#fbbf24';ctx.fillText('記憶胞 Vcell',padL+86,padT+4);
+  if(Math.abs(share.delta)<0.02){
+    ctx.fillStyle='#f87171';ctx.textAlign='center';
+    ctx.fillText('⚠ ΔV 僅 '+(share.delta*1000).toFixed(1)+' mV，低於 20 mV 感測門檻（示意）',W/2,padT+22);
+  }
+}
+function drawArray(){
+  var cv=$('cvArr');if(!cv||!cv.getContext)return;
+  var ctx=cv.getContext('2d');if(!ctx)return;
+  var W=cv.width,H=cv.height;ctx.clearRect(0,0,W,H);
+  var arr=state.array;
+  if(!arr){ctx.fillStyle='#a49fc4';ctx.font='13px system-ui';ctx.textAlign='center';
+    ctx.fillText('按「模擬 1 秒」產生陣列電荷圖',W/2,H/2);return;}
+  var cw=W/arr.cols,ch=H/arr.rows;
+  arr.cells.forEach(function(cell){
+    var q=Math.max(0,Math.min(1,cell.charge));
+    if(cell.lost)ctx.fillStyle='#7f1d1d';
+    else if(cell.bit===1)ctx.fillStyle='rgba(167,139,250,'+(0.15+0.85*q)+')';
+    else ctx.fillStyle='rgba(96,165,250,'+(0.15+0.85*q)+')';
+    ctx.fillRect(cell.col*cw+1.5,cell.row*ch+1.5,cw-3,ch-3);
+  });
+}
+function runArray(enabled){
+  var p=params();
+  var arr=buildArray(16,16,p,2024);
+  var interval=+$('refInt').value;
+  var res=simulateRefresh(arr.rowRetentionMs,
+    {durationMs:1000,refreshIntervalMs:interval,enabled:enabled});
+  /* per-cell final charge from row age */
+  arr.cells.forEach(function(cell){
+    var age=res.ages[cell.row];
+    cell.charge=Math.max(0,1-age/cell.retentionMs);
+    cell.lost=age>cell.retentionMs;
+  });
+  state.array=arr;state.arrayResult=res;
+  var lostCells=arr.cells.filter(function(c){return c.lost;}).length;
+  $('sRefCount').textContent=res.refreshes;
+  $('sLost').textContent=lostCells+' / 256';
+  $('sLost').className=lostCells?'bad':'ok';
+  $('sOverhead').textContent=res.overheadPct.toFixed(3)+'%';
+  $('arrStatus').textContent=(enabled
+    ?'截止感知排程（頻寬上限每 '+(interval/16).toFixed(2)+' ms 一列），共刷新 '+res.refreshes+' 列；'
+    :'未刷新：')+
+    '最弱列保持時間 '+fmtMs(Math.min.apply(null,arr.rowRetentionMs))+
+    '，遺失事件 '+res.lossEvents+' 次，目前遺失 '+lostCells+' 胞。'+
+    (enabled&&lostCells?'刷新間隔太長，弱列在被刷新前已失效——試著縮短間隔或降低溫度。':'');
+  drawArray();
+}
+function writeBit(b){
+  var p=params();state.bit=b;state.vCell=b?p.Vdd:0;state.waitedMs=0;
+  state.lastRead=null;$('sDelta').textContent='–';$('sSense').textContent='–';
+  $('status').textContent='已寫入 '+b+'，Vcell = '+state.vCell.toFixed(2)+
+    ' V。等待或直接讀取觀察 ΔV。';
+  refreshLabels();drawWave();
+}
+$('btnWrite1').addEventListener('click',function(){writeBit(1);});
+$('btnWrite0').addEventListener('click',function(){writeBit(0);});
+$('btnRead').addEventListener('click',function(){
+  var p=params();
+  var r=readCell({v:state.vCell},p);
+  state.lastRead=r;
+  $('status').textContent='讀取：ΔV = '+(r.delta*1000).toFixed(1)+' mV，感測為 '+
+    (r.sensed<0?'無法判定':r.sensed)+(r.reliable?'，並已回寫 restore。':'，訊號低於門檻，結果不可靠（仍回寫）。');
+  state.vCell=r.restoredV;state.bit=r.sensed===1?1:0;state.waitedMs=0;
+  refreshLabels();drawWave();
+});
+$('btnWait').addEventListener('click',function(){
+  var p=params();
+  state.vCell=leakageDecay(state.vCell,16,p.Cs,p.iLeakFa,p.tempC,p.Vdd);
+  state.waitedMs+=16;
+  var share=chargeShare(p.Cs,p.Cb,state.vCell,p.Vdd/2);
+  $('status').textContent='已等待累計 '+state.waitedMs+' ms（'+p.tempC+
+    '°C），Vcell 衰減至 '+state.vCell.toFixed(3)+' V，此時 ΔV 僅 '+
+    (share.delta*1000).toFixed(1)+' mV。';
+  refreshLabels();drawWave();
+});
+$('btnArray').addEventListener('click',function(){runArray(true);});
+$('btnNoRef').addEventListener('click',function(){runArray(false);});
+['cs','cb','vdd','temp','leak'].forEach(function(id){
+  $(id).addEventListener('input',function(){refreshLabels();drawWave();});});
+$('refInt').addEventListener('input',refreshLabels);
+refreshLabels();drawWave();drawArray();
+
+window.__app={createRng:createRng,chargeShare:chargeShare,senseAmp:senseAmp,
+  leakAtTemp:leakAtTemp,leakageDecay:leakageDecay,retentionTime:retentionTime,
+  readCell:readCell,simulateRefresh:simulateRefresh,buildArray:buildArray,state:state};
+</script>
+</body>
+</html>
